@@ -59,11 +59,13 @@ The Android app includes a GitHub Releases updater under **Settings -> App Updat
    - `ANDROID_KEY_ALIAS`
    - `ANDROID_KEY_PASSWORD`
    - `ANDROID_STORE_PASSWORD`
-4. Bump `version:` in `app/pubspec.yaml` (e.g. `1.0.1+2`), commit, and push a matching tag:
-   ```bash
-   git tag v1.0.1
-   git push origin main --tags
-   ```
+4. Two ways to ship updates:
+   - **Auto-release on push to `main`:** Push any code change under `app/**` (Markdown-only edits are ignored). GitHub Actions automatically bumps the patch version + build number from the latest `v*` tag, builds the signed split-ABI APKs + `.sha256` checksums, and publishes a new GitHub Release without committing back to `main`.
+   - **One-command manual release:** From repo root run:
+     ```powershell
+     .\release.ps1 "Describe change"
+     ```
+     (Supports `-Bump minor`, `-Bump major`, and `-DryRun`.) It syncs against remote tags, bumps `app/pubspec.yaml`, commits, tags `vX.Y.Z`, and pushes `main --tags`.
 5. GitHub Actions builds the signed split-ABI APKs + `.sha256` checksums and publishes a GitHub Release.
 6. In the Android app under **Settings -> App Updates (Android)**, enter `owner/repo` and tap **Save Repo**. The app checks for newer releases, verifies SHA-256 before launching Android's installer, and keeps all local SQLite data across updates signed with the same keystore.
 

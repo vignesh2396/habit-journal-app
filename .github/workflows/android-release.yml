@@ -2,9 +2,18 @@ name: Android Release
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - 'app/**'
+      - '!app/**/*.md'
     tags:
       - 'v*'
   workflow_dispatch:
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -16,14 +25,91 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          # When release.ps1 pushes main and a v* tag together, let the tag run handle it.
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "branch" ]; then
+            if git tag --points-at HEAD | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "HEAD is already tagged with a release version; skipping branch run."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          raw_pubspec="$(grep -E '^version:[[:space:]]*' app/pubspec.yaml | head -n 1 | sed -E 's/^version:[[:space:]]*//; s/[[:space:]\r]+$//')"
+          pub_ver="${raw_pubspec%%+*}"
+          if [[ "$raw_pubspec" == *"+"* ]]; then
+            pub_build="${raw_pubspec##*+}"
+          else
+            pub_build="1"
+          fi
+
+          latest_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)"
+          latest_ver="${latest_tag#v}"
+
+          min_build=$(( RUN_NUMBER + 1 ))
+          if [ "$pub_build" -gt "$min_build" ]; then
+            release_build="$pub_build"
+          else
+            release_build="$min_build"
+          fi
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            release_tag="$REF_NAME"
+            release_ver="${REF_NAME#v}"
+            should_release="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            release_ver="$pub_ver"
+            release_tag="v$pub_ver"
+            should_release="false"
+          else
+            # Auto-bump patch from latest tag unless pubspec.yaml already specifies a higher version.
+            use_pubspec="false"
+            if [ -z "$latest_ver" ]; then
+              use_pubspec="true"
+            elif [ "$pub_ver" != "$latest_ver" ] && [ "$(printf '%s\n%s\n' "$latest_ver" "$pub_ver" | sort -V | tail -n 1)" = "$pub_ver" ]; then
+              use_pubspec="true"
+            fi
+
+            if [ "$use_pubspec" = "true" ]; then
+              release_ver="$pub_ver"
+            else
+              IFS='.' read -r maj min pat <<< "$latest_ver"
+              pat=$(( ${pat:-0} + 1 ))
+              release_ver="${maj}.${min}.${pat}"
+            fi
+            release_tag="v${release_ver}"
+            should_release="true"
+          fi
+
+          echo "Computed tag=$release_tag version=$release_ver build=$release_build should_release=$should_release"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "version=$release_ver" >> "$GITHUB_OUTPUT"
+          echo "build=$release_build" >> "$GITHUB_OUTPUT"
+          echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
 
       - name: Set up Java 17
+        if: steps.version.outputs.skip != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Flutter 3.50.4
+        if: steps.version.outputs.skip != 'true'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
@@ -31,6 +117,7 @@ jobs:
           cache: true
 
       - name: Configure Android release signing
+        if: steps.version.outputs.skip != 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -50,18 +137,22 @@ jobs:
           } > "$GITHUB_WORKSPACE/app/android/key.properties"
 
       - name: Install dependencies
+        if: steps.version.outputs.skip != 'true'
         working-directory: app
         run: flutter pub get
 
       - name: Run unit and widget tests
+        if: steps.version.outputs.skip != 'true'
         working-directory: app
         run: flutter test
 
       - name: Build split-ABI release APKs
+        if: steps.version.outputs.skip != 'true'
         working-directory: app
-        run: flutter build apk --release --split-per-abi
+        run: flutter build apk --release --split-per-abi --build-name="${{ steps.version.outputs.version }}" --build-number="${{ steps.version.outputs.build }}"
 
       - name: Generate SHA-256 checksums
+        if: steps.version.outputs.skip != 'true'
         working-directory: app/build/app/outputs/flutter-apk
         run: |
           rm -f SHA256SUMS.txt *.sha256
@@ -73,8 +164,11 @@ jobs:
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.version.outputs.skip != 'true' && steps.version.outputs.should_release == 'true'
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: |
             app/build/app/outputs/flutter-apk/app-*-release.apk
@@ -83,7 +177,7 @@ jobs:
 
       - name: Upload APK artifacts (manual run)
         uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: steps.version.outputs.skip != 'true' && steps.version.outputs.should_release != 'true'
         with:
           name: habit-journal-android-release
           path: |
