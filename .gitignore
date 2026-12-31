@@ -1,0 +1,6 @@
+# Allowlist: only track Flutter app/, GitHub Actions workflows, and this file.
+/*
+!/.gitignore
+!/.github/
+!/.github/**
+!/app/

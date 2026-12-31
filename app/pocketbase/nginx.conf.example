@@ -1,0 +1,22 @@
+# Example Nginx config for Flutter Web + Drift WASM (OPFS)
+# Without COOP/COEP headers, Drift falls back gracefully to IndexedDB.
+
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    add_header Cross-Origin-Embedder-Policy "require-corp" always;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location ~* \.(wasm|js|css|png|jpg|svg|woff2)$ {
+        expires 7d;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    }
+}

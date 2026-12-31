@@ -1,0 +1,13 @@
+services:
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: habit-journal-pb
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./pb_data:/pb_data
+      - ./pb_migrations:/pb_migrations
+    command:
+      - --http=0.0.0.0:8090
+      - --origins=http://localhost:8080,https://your-web-domain.example
